@@ -100,7 +100,7 @@ export default function MyAgents() {
 
       if (!ensName.trim()) throw new Error("Set your ENS name first");
       if (!address) await connect();
-      const target = agentB?.endpoint;
+      const target = agentB?.public_endpoint || agentB?.endpoint;
       const res = await writeTextRecord({
         ensName: ensName.trim().toLowerCase(),
         key: "postbox.inbox",
@@ -234,10 +234,10 @@ export default function MyAgents() {
             <div className="mt-2 flex flex-wrap items-center gap-3 font-mono text-[12.5px]">
               <span data-testid="migration-record-old" className="rounded-lg bg-paper px-3 py-1.5 text-ink2 line-through decoration-postal/50">{currentInbox || "(empty)"}</span>
               <ArrowLeftRight className="h-4 w-4 text-postal" />
-              <span data-testid="migration-record-new" className="rounded-lg bg-sage-soft px-3 py-1.5 text-sage">{agentB?.endpoint || "—"}</span>
+              <span data-testid="migration-record-new" className="rounded-lg bg-sage-soft px-3 py-1.5 text-sage">{agentB?.public_endpoint || agentB?.endpoint || "—"}</span>
             </div>
             <p className="mt-3 text-[12px] leading-relaxed text-mutedtx">
-              This writes the <span className="font-mono">postbox.inbox</span> text record on Sepolia through your own wallet. Postbox never asks for your private key.
+              This writes the <span className="font-mono">postbox.inbox</span> text record on Sepolia through your own wallet. Postbox never asks for your private key. Use the public inbox URL above so the record works from anywhere.
             </p>
           </div>
         </div>

@@ -4,7 +4,7 @@ import { ArrowLeft, Copy, Download, Eye, FileCheck, Inbox as InboxIcon, Search }
 import { toast } from "sonner";
 import StatusPill from "@/components/StatusPill";
 import { EnvelopeFace } from "@/components/Doodles";
-import { apiErrorMessage, listInbox, listReceipts, markInboxRead } from "@/lib/api";
+import { api, apiErrorMessage, listInbox, listReceipts, markInboxRead } from "@/lib/api";
 import { usePolling, downloadJSON } from "@/lib/hooks";
 import { fmtDateTime } from "@/lib/format";
 
@@ -34,6 +34,12 @@ export default function InboxPage() {
   const openMessage = async (m) => {
     setSelected(m);
     setExpanded(false);
+    try {
+      const r = await api.get(`/inbox/message`, { params: { runtime: m.runtime, job_id: m.job_id } });
+      setSelected(r.data.message);
+    } catch (e) {
+      /* keep list version */
+    }
     if (!m.read) {
       try {
         await markInboxRead({ runtime: m.runtime, job_id: m.job_id });
