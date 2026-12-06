@@ -33,7 +33,6 @@ from runtime_service import RUNTIMES
 from worker import (
     add_event,
     deliver_result,
-    mark_ens_update,
     run_research,
     start_job_thread,
 )
@@ -66,11 +65,14 @@ def live_runtime_status(rt: dict) -> dict:
         data = {}
         status = "offline"
     collection = runtime_a_messages if rt["id"] == "runtime-a" else runtime_b_messages
+    public_base = (os.environ.get("POSTBOX_PUBLIC_API_URL") or "").rstrip("/")
+    public_endpoint = f"{public_base}/api/inboxes/{rt['id']}" if public_base else None
     return {
         "id": rt["id"],
         "name": rt["name"],
         "role": rt["role"],
         "endpoint": f"http://127.0.0.1:{rt['port']}",
+        "public_endpoint": public_endpoint,
         "status": status,
         "online": status == "online",
         "received_count": collection.count_documents({}),
@@ -90,9 +92,23 @@ def set_setting(key: str, value):
 
 # ---------- health ----------
 
+@api_router.get("/version")
+def version():
+    return {
+        "service": "postbox-api",
+        "version": "1.1.0",
+        "features": {
+            "ens_resolution": True,
+            "signed_acknowledgments": True,
+            "public_inboxes": True,
+            "receipts": True,
+        },
+        "time": iso_now(),
+    }
+
+
 @api_router.get("/health")
-def health():
-    rpc_ok = False
+def health():    rpc_ok = False
     try:
         rpc_ok = get_w3().is_connected()
     except Exception:
@@ -104,6 +120,7 @@ def health():
         "ens_registry": ENS_REGISTRY_SEPOLIA,
         "rpc_ok": rpc_ok,
         "ai_provider_configured": bool(os.environ.get("OPENROUTER_API_KEY")),
+        "public_api_url": os.environ.get("POSTBOX_PUBLIC_API_URL") or None,
         "runtimes": {rt["id"]: live_runtime_status(rt)["status"] for rt in RUNTIMES},
         "time": iso_now(),
     }
@@ -190,15 +207,21 @@ def list_jobs(status: str = None, search: str = None, limit: int = 100, offset: 
         query["$or"] = [{"task": rx}, {"job_id": rx}, {"repo_full_name": rx}, {"ens_name": rx}]
     total = jobs_col.count_documents(query)
     jobs = serialize_list(
-        jobs_col.find(query, sort=[("created_at", -1)]).skip(offset).limit(min(limit, 200))
+        jobs_col.find(
+            query,
+            {"result.summary_markdown": 0, "result.release.body": 0, "ack": 0},
+            sort=[("created_at", -1)],
+        ).skip(offset).limit(min(limit, 200))
     )
+    by_state = {d["_id"]: d["n"] for d in jobs_col.aggregate([{"$group": {"_id": "$state", "n": {"$sum": 1}}}])}
+    in_progress_states = {"queued", "researching", "result_ready", "resolving", "delivering", "awaiting_acknowledgment"}
     counts = {
-        "total": jobs_col.count_documents({}),
-        "delivered": jobs_col.count_documents({"state": "delivered"}),
+        "total": sum(by_state.values()),
+        "delivered": by_state.get("delivered", 0),
         "rerouted": jobs_col.count_documents({"ens_tx_hash": {"$ne": None}}),
-        "failed": jobs_col.count_documents({"state": "failed"}),
-        "in_progress": jobs_col.count_documents({"state": {"$in": ["queued", "researching", "result_ready", "resolving", "delivering", "awaiting_acknowledgment"]}}),
-        "held": jobs_col.count_documents({"state": "delivery_held"}),
+        "failed": by_state.get("failed", 0),
+        "in_progress": sum(n for s, n in by_state.items() if s in in_progress_states),
+        "held": by_state.get("delivery_held", 0),
     }
     return {"jobs": jobs, "total": total, "counts": counts}
 
@@ -367,10 +390,28 @@ def ens_update_confirmed(body: ENSUpdateConfirmation):
     }
     ens_updates_col.insert_one(doc)
 
-    for job in jobs_col.find({"state": {"$in": ["queued", "researching", "result_ready", "delivery_held"]}}):
-        mark_ens_update(job["job_id"], body.tx_hash, resolved_inbox, block)
-        if job.get("ens_name") == normalize_name(body.name):
-            jobs_col.update_one({"job_id": job["job_id"]}, {"$set": {"ens_tx_hash": body.tx_hash}})
+    active = list(
+        jobs_col.find(
+            {"state": {"$in": ["queued", "researching", "result_ready", "delivery_held"]}},
+            {"job_id": 1, "ens_name": 1},
+        )
+    )
+    if active:
+        events_col.insert_many(
+            [
+                {
+                    "job_id": job["job_id"],
+                    "event_type": "ens_record_update_confirmed",
+                    "detail": f"ENS record update confirmed on-chain (tx {body.tx_hash[:16]}...) -> {resolved_inbox}",
+                    "extra": {"tx_hash": body.tx_hash, "new_value": resolved_inbox, "block": block},
+                    "timestamp": iso_now(),
+                }
+                for job in active
+            ]
+        )
+        matching = [job["job_id"] for job in active if job.get("ens_name") == normalize_name(body.name)]
+        if matching:
+            jobs_col.update_many({"job_id": {"$in": matching}}, {"$set": {"ens_tx_hash": body.tx_hash}})
 
     return {"confirmed": True, "resolved_inbox": resolved_inbox, "block": block, "tx_hash": body.tx_hash}
 
@@ -383,24 +424,31 @@ def normalize_url(u: str) -> str:
 
 
 @api_router.get("/inbox")
-def inbox_list(box: str = "all", search: str = None, runtime: str = None):
+def inbox_list(box: str = "all", search: str = None, runtime: str = None, limit: int = 200):
     docs = []
-    pairs = [("Runtime A", runtime_a_messages), ("Runtime B", runtime_b_messages)]
-    for label, coll in pairs:
+    total_unread = 0
+    for label, coll in [("Runtime A", runtime_a_messages), ("Runtime B", runtime_b_messages)]:
         if runtime and runtime not in label.lower():
             continue
-        for m in coll.find({}, sort=[("received_at", -1)]):
-            d = serialize(m)
-            docs.append(d)
-    if box == "unread":
-        docs = [d for d in docs if not d.get("read")]
-    elif box == "received":
-        docs = [d for d in docs]
-    if search:
-        s = search.lower()
-        docs = [d for d in docs if s in (d.get("task") or "").lower() or s in (d.get("job_id") or "").lower() or s in (d.get("repo_full_name") or "").lower()]
+        q = {}
+        if box == "unread":
+            q["read"] = False
+        if search:
+            rx = {"$regex": re.escape(search), "$options": "i"}
+            q["$or"] = [{"task": rx}, {"job_id": rx}, {"repo_full_name": rx}]
+        total_unread += coll.count_documents({"read": False})
+        docs.extend(serialize_list(coll.find(q, {"result_markdown": 0}, sort=[("received_at", -1)]).limit(min(limit, 500))))
     docs.sort(key=lambda d: d.get("received_at") or "", reverse=True)
-    return {"messages": docs, "unread": sum(1 for d in docs if not d.get("read"))}
+    return {"messages": docs, "unread": total_unread}
+
+
+@api_router.get("/inbox/message")
+def inbox_message(runtime: str, job_id: str):
+    coll = runtime_a_messages if (runtime or "").lower().startswith("runtime a") else runtime_b_messages
+    m = coll.find_one({"job_id": job_id})
+    if not m:
+        raise HTTPException(status_code=404, detail="Message not found")
+    return {"message": serialize(m)}
 
 
 @api_router.get("/inbox/summary")
@@ -427,7 +475,7 @@ def inbox_mark_read(body: MarkReadRequest):
 
 @api_router.get("/receipts")
 def receipts_list():
-    return {"receipts": serialize_list(receipts_col.find({}, sort=[("delivered_at", -1)]))}
+    return {"receipts": serialize_list(receipts_col.find({}, sort=[("delivered_at", -1)]).limit(200))}
 
 
 @api_router.get("/receipts/{receipt_id}")

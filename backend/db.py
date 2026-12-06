@@ -84,5 +84,8 @@ def ensure_indexes():
     receipts_col.create_index("receipt_id", unique=True)
     ens_lookups_col.create_index([("timestamp", DESCENDING)])
     runtime_a_messages.create_index("job_id", unique=True)
+    runtime_a_messages.create_index([("received_at", DESCENDING)])
     runtime_b_messages.create_index("job_id", unique=True)
+    runtime_b_messages.create_index([("received_at", DESCENDING)])
+    receipts_col.create_index([("delivered_at", DESCENDING)])
     settings_col.create_index("key", unique=True)
