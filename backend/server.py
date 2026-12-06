@@ -81,3 +81,9 @@ app.add_middleware(
 )
 
 app.include_router(api_router, prefix="/api")
+
+# Publicly addressable inbox endpoints (through the ingress: /api/* -> backend).
+# The ENS postbox.inbox record can hold these public URLs; the delivery worker
+# authenticates with the internal token.
+app.mount(f"/api/inboxes/runtime-a", RUNTIMES[0]["app"])
+app.mount(f"/api/inboxes/runtime-b", RUNTIMES[1]["app"])
