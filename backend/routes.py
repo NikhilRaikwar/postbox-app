@@ -108,7 +108,8 @@ def version():
 
 
 @api_router.get("/health")
-def health():    rpc_ok = False
+def health():
+    rpc_ok = False
     try:
         rpc_ok = get_w3().is_connected()
     except Exception:
@@ -117,7 +118,7 @@ def health():    rpc_ok = False
         "ok": True,
         "service": "postbox-api",
         "network": "sepolia",
-        "ens_registry": ENS_REGISTRY_SEPOLIA,
+        "ens_universal_resolver": "0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe",
         "rpc_ok": rpc_ok,
         "ai_provider_configured": bool(os.environ.get("OPENROUTER_API_KEY")),
         "public_api_url": os.environ.get("POSTBOX_PUBLIC_API_URL") or None,

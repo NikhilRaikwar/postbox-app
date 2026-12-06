@@ -1,74 +1,16 @@
-import hashlib
 import os
 import re
-
 from web3 import Web3
 
 SEPOLIA_CHAIN_ID = 11155111
+ZERO_ADDRESS = "0x" + "0" * 40
+# ENSv2-era Universal Resolver on Sepolia: resolves all names (onchain + offchain),
+# unlike the legacy registry two-stage lookup.
+UNIVERSAL_RESOLVER = "0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe"
 ENS_REGISTRY_SEPOLIA = "0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e"
-ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
-
-REGISTRY_ABI = [
-    {
-        "name": "resolver",
-        "type": "function",
-        "stateMutability": "view",
-        "inputs": [{"name": "node", "type": "bytes32"}],
-        "outputs": [{"name": "", "type": "address"}],
-    }
-]
-RESOLVER_ABI = [
-    {
-        "name": "addr",
-        "type": "function",
-        "stateMutability": "view",
-        "inputs": [{"name": "node", "type": "bytes32"}],
-        "outputs": [{"name": "", "type": "address"}],
-    },
-    {
-        "name": "text",
-        "type": "function",
-        "stateMutability": "view",
-        "inputs": [
-            {"name": "node", "type": "bytes32"},
-            {"name": "key", "type": "string"},
-        ],
-        "outputs": [{"name": "", "type": "string"}],
-    },
-    {
-        "name": "supportsInterface",
-        "type": "function",
-        "stateMutability": "view",
-        "inputs": [{"name": "interfaceId", "type": "bytes4"}],
-        "outputs": [{"name": "", "type": "bool"}],
-    },
-]
-
-_TEXT_INTERFACE = "0x59d1d43c"
-
-
-def get_w3() -> Web3:
-    rpc = os.environ.get("SEPOLIA_RPC_URL", "https://rpc.sepolia.org")
-    return Web3(Web3.HTTPProvider(rpc, request_kwargs={"timeout": 20}))
-
-
-def normalize_name(name: str) -> str:
-    return name.strip().lower().rstrip(".")
-
-
-def valid_ens_name(name: str) -> bool:
-    n = normalize_name(name)
-    if not n or " " in n or len(n) > 255 or "." not in n:
-        return False
-    return all(re.match(r"^[a-z0-9-]+$", label) for label in n.split(".") if label)
-
-
-def namehash(name: str) -> bytes:
-    node = b"\x00" * 32
-    if name:
-        for label in reversed(normalize_name(name).split(".")):
-            node = hashlib.sha256(node + hashlib.sha256(label.encode()).digest()).digest()
-    return node
+ABI = [{"name": "resolve", "type": "function", "stateMutability": "view",
+        "inputs": [{"name": "name", "type": "bytes"}, {"name": "data", "type": "bytes"}],
+        "outputs": [{"name": "result", "type": "bytes"}, {"name": "resolver", "type": "address"}]}]
 
 
 class ENSError(Exception):
@@ -79,62 +21,58 @@ class ENSNotFound(ENSError):
     pass
 
 
-def resolve_ens(name: str, persist: bool = True) -> dict:
-    """Live two-stage ENS resolution against Sepolia: registry -> resolver -> records."""
+def get_w3():
+    rpc = os.environ.get("SEPOLIA_RPC_URL") or "https://ethereum-sepolia-rpc.publicnode.com"
+    return Web3(Web3.HTTPProvider(rpc, request_kwargs={"timeout": 15}))
+
+
+def normalize_name(name):
+    return name.strip().lower().rstrip(".")
+
+
+def valid_ens_name(name):
+    n = normalize_name(name)
+    return len(n) <= 253 and n.endswith(".eth") and all(re.fullmatch(r"[a-z0-9-]{1,63}", part) for part in n.split("."))
+
+
+def namehash(name):
+    node = bytes(32)
+    for label in reversed(normalize_name(name).split(".")) if name else []:
+        node = Web3.keccak(node + Web3.keccak(text=label))
+    return node
+
+
+def resolve_ens(name, persist=True):
     n = normalize_name(name)
     if not valid_ens_name(n):
-        raise ENSError(f"'{name}' is not a valid ENS name")
+        raise ENSError("Enter a valid ASCII .eth name")
     w3 = get_w3()
-    if not w3.is_connected():
-        raise ENSError("Sepolia RPC is unreachable")
+    resolver = w3.eth.contract(address=Web3.to_checksum_address(UNIVERSAL_RESOLVER), abi=ABI)
+    dns = b"".join(bytes([len(label)]) + label.encode() for label in n.split(".")) + bytes(1)
     node = namehash(n)
-    registry = w3.eth.contract(
-        address=Web3.to_checksum_address(ENS_REGISTRY_SEPOLIA), abi=REGISTRY_ABI
-    )
     try:
-        resolver_addr = registry.functions.resolver(node).call()
+        block = w3.eth.block_number
+        def read(signature, types, values, output):
+            encoded = Web3.keccak(text=signature)[:4] + w3.codec.encode(types, values)
+            result, resolved = resolver.functions.resolve(dns, encoded).call(block_identifier=block)
+            return (w3.codec.decode([output], result)[0] if result else None), resolved
+        address, resolved = read("addr(bytes32)", ["bytes32"], [node], "address")
+        inbox, _ = read("text(bytes32,string)", ["bytes32", "string"], [node, "postbox.inbox"], "string")
     except Exception as exc:
-        raise ENSError(f"ENS registry lookup failed: {exc}") from exc
-
-    result = {
-        "name": n,
-        "network": "sepolia",
-        "resolver": None,
-        "eth_address": None,
-        "inbox": None,
-        "empty_record": False,
-        "block": w3.eth.block_number,
-        "timestamp": None,
-    }
-    if resolver_addr in (ZERO_ADDRESS, b"", None) or str(resolver_addr) == ZERO_ADDRESS:
-        result["empty_record"] = True
-        return _finish(n, result, persist)
-
-    resolver = w3.eth.contract(
-        address=Web3.to_checksum_address(resolver_addr), abi=RESOLVER_ABI
-    )
-    result["resolver"] = Web3.to_checksum_address(resolver_addr)
-    try:
-        result["eth_address"] = resolver.functions.addr(node).call()
-    except Exception:
-        result["eth_address"] = None
-    try:
-        supports_text = resolver.functions.supportsInterface(_TEXT_INTERFACE).call()
-    except Exception:
-        supports_text = False
-    if supports_text:
-        try:
-            result["inbox"] = resolver.functions.text(node, "postbox.inbox").call() or None
-        except Exception:
-            result["inbox"] = None
-    return _finish(n, result, persist)
+        raise ENSError("Sepolia ENS Universal Resolver could not resolve this name") from exc
+    return _finish(n, {
+        "name": n, "network": "sepolia", "resolver": resolved, "block": block,
+        "eth_address": Web3.to_checksum_address(address) if address and address != ZERO_ADDRESS else None,
+        "inbox": inbox or None, "empty_record": resolved == ZERO_ADDRESS, "timestamp": None,
+    }, persist)
 
 
 def _finish(name: str, result: dict, persist: bool) -> dict:
-    from db import ens_lookups_col, iso_now
+    from datetime import datetime, timezone
 
-    result["timestamp"] = iso_now()
+    result["timestamp"] = datetime.now(timezone.utc).isoformat()
     if persist:
+        from db import ens_lookups_col
         ens_lookups_col.insert_one(
             {
                 "name": name,
@@ -162,22 +100,17 @@ def get_tx_block(tx_hash: str):
 ALLOWED_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "0.0.0.0"}
 
 
-def validate_inbox_url(url: str) -> str:
-    """SSRF-safe validation: loopback http is allowed (local runtimes), anything
-    else must be https; private/metadata ranges are rejected."""
-    from urllib.parse import urlparse
+def runtime_endpoint(runtime):
+    public = os.environ.get("POSTBOX_PUBLIC_API_URL", "").rstrip("/")
+    if public:
+        return f"{public}/api/inboxes/{runtime}"
+    port = os.environ.get("RUNTIME_A_PORT", "8002") if runtime == "runtime-a" else os.environ.get("RUNTIME_B_PORT", "8003")
+    return f"http://127.0.0.1:{int(port)}"
 
-    try:
-        parsed = urlparse(url.strip())
-    except Exception:
-        raise ENSError("Inbox URL could not be parsed")
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ENSError("Inbox URL must be a valid http(s) endpoint")
-    host = parsed.hostname.lower()
-    if host in ALLOWED_LOOPBACK_HOSTS:
-        return url.strip()
-    if parsed.scheme != "https":
-        raise ENSError("Only https is allowed for non-local inbox endpoints")
-    if re.match(r"^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)", host):
-        raise ENSError("Private network addresses are not allowed")
-    return url.strip()
+
+def validate_inbox_url(url: str) -> str:
+    endpoint = url.strip().rstrip("/")
+    approved = {runtime_endpoint("runtime-a"), runtime_endpoint("runtime-b")}
+    if endpoint not in approved:
+        raise ENSError("The ENS inbox must match one of the configured Postbox runtimes")
+    return endpoint
