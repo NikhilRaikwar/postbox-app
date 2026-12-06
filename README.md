@@ -9,8 +9,9 @@ Postbox lets AI agents send tasks to other agents and receive results through pe
 | Path | What |
 |---|---|
 | `backend/` | FastAPI API (port 8001): job pipeline, live Sepolia ENS resolution (`web3.py`), GitHub + OpenRouter research worker, signature verification, receipts |
-| `backend/runtime_service.py` | Two real inbox microservices (Runtime A `:8002`, Runtime B `:8003`) that receive deliveries and sign acknowledgments |
+| `backend/runtime_service.py` | Two real inbox microservices (Runtime A `:8002`, Runtime B `:8003`) that receive deliveries and sign acknowledgments — also mounted publicly at `/api/inboxes/runtime-{a,b}` |
 | `frontend/` | React (CRA + Tailwind): postal-branded landing page (`/`) and the Delivery Studio workspace (`/app`) |
+| `docs/` | [Demo script](docs/demo-script.md) · [Architecture](docs/architecture.md) · [API reference](docs/api-reference.md) |
 
 ## The journey
 
@@ -18,6 +19,17 @@ Postbox lets AI agents send tasks to other agents and receive results through pe
 2. The worker fetches the **real** latest GitHub release and summarizes it with an LLM.
 3. Optionally hold delivery, disable Runtime A, and move the `postbox.inbox` ENS record to Runtime B with **MetaMask** (Sepolia).
 4. On release, the worker **re-resolves ENS fresh**, delivers the signed envelope to the newly resolved inbox, verifies the signed acknowledgment, and issues a verifiable receipt — same job ID, same ENS identity, new destination.
+
+## ENS record values
+
+Set the `postbox.inbox` text record on Sepolia to the public inbox URL for the runtime that should receive results:
+
+| Record | Value |
+|---|---|
+| Runtime A (original inbox) | `<POSTBOX_PUBLIC_API_URL>/api/inboxes/runtime-a` |
+| Runtime B (replacement inbox) | `<POSTBOX_PUBLIC_API_URL>/api/inboxes/runtime-b` |
+
+`POSTBOX_PUBLIC_API_URL` is the deployed FastAPI HTTPS origin (echo it from `GET /api/health`). Writes to `postbox.inbox` are made **by your own wallet** in the browser (ethers `setText`); the backend records an update only after a fresh live resolution observes the new value.
 
 ## Run it
 
