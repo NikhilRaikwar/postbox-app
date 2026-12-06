@@ -1,0 +1,159 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --cream: #f7f2e8;
+  --canvas: #faf7f2;
+  --paper: #fffdf8;
+  --side: #f5f0e8;
+  --postal: #c84e35;
+  --postal-deep: #b93e30;
+  --postal-soft: #f7ded3;
+  --ink: #29241f;
+  --ink2: #716a60;
+  --mutedtx: #9a9185;
+  --line: #e4dbce;
+  --sage: #678253;
+  --sage-soft: #e4ead9;
+  --olive: #78844a;
+  --amber: #b78b41;
+  --amber-soft: #f5ebd5;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  background: var(--cream);
+  color: var(--ink);
+  font-family: "DM Sans", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+:focus-visible {
+  outline: 2px solid var(--postal);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--postal);
+  color: var(--paper);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: #ddd3c2;
+  border-radius: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* --- Postbox utilities --- */
+.grain {
+  position: relative;
+}
+.grain::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/></filter><rect width='140' height='140' filter='url(%23n)' opacity='0.045'/></svg>");
+}
+
+.airmail {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(200, 78, 53, 0.55) 0 12px,
+    rgba(250, 247, 242, 0.95) 12px 24px,
+    rgba(103, 130, 83, 0.5) 24px 36px,
+    rgba(250, 247, 242, 0.95) 36px 48px
+  );
+}
+
+.route-dash {
+  stroke-dasharray: 5 7;
+  animation: dashmove 1.3s linear infinite;
+}
+@keyframes dashmove {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+@keyframes floaty {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-2deg);
+  }
+  50% {
+    transform: translateY(-12px) rotate(2deg);
+  }
+}
+.animate-floaty {
+  animation: floaty 5s ease-in-out infinite;
+}
+
+.animate-floaty-slow {
+  animation: floaty 7s ease-in-out infinite;
+}
+
+@keyframes stamppop {  0% {
+    transform: scale(2.1) rotate(-20deg);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(0.94) rotate(-7deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) rotate(-7deg);
+  }
+}
+.animate-stamp {
+  animation: stamppop 0.55s cubic-bezier(0.2, 0.8, 0.3, 1.15) both;
+}
+
+@keyframes fadeup {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-fadeup {
+  animation: fadeup 0.5s ease both;
+}
+
+@keyframes pulsedot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.animate-pulsedot {
+  animation: pulsedot 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
